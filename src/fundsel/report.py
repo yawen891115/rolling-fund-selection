@@ -9,6 +9,7 @@ import pandas as pd
 
 from . import factors as F
 from . import plots as P
+from .config import years
 
 NAMES = {"pca": "PCA-6 + RP", "ae": "AE-6 + RP", "rf": "RF-6 + RP", "raw": "Raw-30 + RP"}
 ORDER = ["PCA-6 + RP", "AE-6 + RP", "RF-6 + RP", "Raw-30 + RP", "Sharpe-12m + RP", "PCA-6 + EW", "Universe EW",
@@ -42,15 +43,19 @@ def save_summary(r, out: Path, minutes: float) -> None:
 
 def save_figures(r, figs: Path) -> None:
     strategies, bench = r.strategies, r.benchmark_name
-    main_end = pd.Timestamp(r.cfg.test_end)
+    cfg = r.cfg
+    main_end = pd.Timestamp(cfg.test_end)
+    after_main = (main_end + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    main, full = years(cfg.test_start, cfg.test_end), years(cfg.test_start, cfg.holdout_end)
+    hold = years(after_main, cfg.holdout_end)
     curves = [n for n in ["PCA-6 + RP", "AE-6 + RP", "RF-6 + RP", "Raw-30 + RP", "Sharpe-12m + RP",
                           "Universe EW", bench, "CSI 300 TR"] if n in strategies]
     P.nav_curves({n: strategies[n].nav.loc[r.first_day:main_end] for n in curves},
-                 figs / "nav_2019_2022.png", "Out-of-sample net value, 2019-2022")
-    P.nav_curves({n: strategies[n].nav for n in curves}, figs / "nav_2019_2024.png",
-                 "Out-of-sample net value, 2019-2024 (shaded: 2023-2024 hold-out)", shade_from="2023-01-01")
+                 figs / "nav_main.png", f"Out-of-sample net value, {main}")
+    P.nav_curves({n: strategies[n].nav for n in curves}, figs / "nav_full.png",
+                 f"Out-of-sample net value, {full} (shaded: {hold} hold-out)", shade_from=after_main)
     drawdown = [n for n in ["PCA-6 + RP", "AE-6 + RP", bench] if n in strategies]
-    P.drawdowns({n: strategies[n].returns for n in drawdown}, figs / "drawdowns.png", "Drawdowns, 2019-2024")
+    P.drawdowns({n: strategies[n].returns for n in drawdown}, figs / "drawdowns.png", f"Drawdowns, {full}")
     yearly = [n for n in ["PCA-6 + RP", "AE-6 + RP", "Raw-30 + RP", bench] if n in strategies]
     P.yearly_bars(r.yearly[yearly], figs / "yearly_returns.png", "Calendar-year returns")
     P.cumulative_ic(r.ics, figs / "cumulative_ic.png", "Out-of-sample Rank IC, accumulated month by month")
@@ -89,6 +94,6 @@ def print_report(r, out: Path, minutes: float) -> None:
     print("\ncalendar-year returns:\n", r.yearly.to_string(float_format=lambda v: f"{v:+.1%}"))
     print("\nout-of-sample Rank IC:\n", r.ic_table.to_string(float_format=lambda v: f"{v:.3f}"))
     if r.sensitivity:
-        print("\nsensitivity, 2019-2022 (scores fixed, portfolio settings varied):\n",
+        print(f"\nsensitivity, {years(r.cfg.test_start, r.cfg.test_end)} (scores fixed, settings varied):\n",
               pd.concat(r.sensitivity, names=["method"]).to_string(float_format=lambda v: f"{v:.3f}"))
     print(f"\nall results saved to {out.resolve()}  ({minutes} min)")

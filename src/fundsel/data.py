@@ -35,10 +35,15 @@ def _num(s: pd.Series, scale: float) -> np.ndarray:
     return pd.to_numeric(s, errors="coerce").to_numpy(dtype="float64", na_value=np.nan) / scale
 
 
-def load_nav(raw_dir: str | Path, codes=None) -> pd.DataFrame:
+def load_nav(raw_dir: str | Path, codes=None, end: str | None = None) -> pd.DataFrame:
+    """NAV rows for `codes`, up to and including `end` (ISO date; None = the whole file)."""
     columns = ["code", "date", "unit_nav_e4", "acc_nav_e4", "ret_pct_e2"]
-    filters = [("code", "in", codes)] if codes is not None else None
-    df = pd.read_parquet(Path(raw_dir) / "fund_nav.parquet", columns=columns, filters=filters,
+    filters = []
+    if codes is not None:
+        filters.append(("code", "in", codes))
+    if end is not None:
+        filters.append(("date", "<=", int(end.replace("-", ""))))   # dates are stored as YYYYMMDD integers
+    df = pd.read_parquet(Path(raw_dir) / "fund_nav.parquet", columns=columns, filters=filters or None,
                          engine="pyarrow", use_threads=False, pre_buffer=False)
     codes = df["code"].astype("category").map(lambda code: str(code).zfill(6)).astype("category")
     dates = df["date"].astype("category")
@@ -168,10 +173,10 @@ def _batches(codes: list[str], size: int = 128) -> list[list[str]]:
 
 
 def _return_matrix(raw: Path, codes: list[str], eligible: set, calendar: pd.DatetimeIndex,
-                   max_abs: float) -> tuple[pd.DataFrame, dict]:
+                   max_abs: float, end: str) -> tuple[pd.DataFrame, dict]:
     parts, stats = [], {}
     for group in _batches(codes):
-        ret_long, batch_stats = clean_returns(load_nav(raw, group), max_abs)
+        ret_long, batch_stats = clean_returns(load_nav(raw, group, end), max_abs)
         for key, value in batch_stats.items():
             stats[key] = stats.get(key, 0) + value
         selected = ret_long.loc[ret_long["code"].isin(eligible)]
@@ -190,9 +195,10 @@ def load_market_data(cfg: Config) -> MarketData:
     bclose = load_benchmarks(raw)
     main = bclose[bclose["index_code"] == cfg.benchmark].sort_values("date")
     calendar = _trading_calendar(source, codes, bclose, main)
+    calendar = calendar[calendar <= pd.Timestamp(cfg.holdout_end)]   # NAVs after the end date are never read
 
     eligible = set(funds.loc[funds["eligible"], "code"])
-    R, stats = _return_matrix(raw, codes, eligible, calendar, cfg.max_daily_abs_ret)
+    R, stats = _return_matrix(raw, codes, eligible, calendar, cfg.max_daily_abs_ret, cfg.holdout_end)
 
     if len(main) > 250:   # a few sessions are missing for 930950: carry the close forward
         bench = main.set_index("date")["close"].reindex(calendar).ffill().pct_change()

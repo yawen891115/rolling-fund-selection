@@ -1,6 +1,6 @@
 # Data
 
-The dataset used for every number in the main README is committed in `data/raw/`:
+The dataset used for every number in the main README is committed in `data/raw/`. The file runs to 2024-12-31, but the experiment reads only dates through 2023-09-30 (`Config.holdout_end`, the end of the internship period); a test checks that nothing later is used.
 
 | File | Content | Source |
 |---|---|---|
@@ -10,7 +10,7 @@ The dataset used for every number in the main README is committed in `data/raw/`
 | [download_report.json](raw/download_report.json) | Acquisition counts and a consistency check against accumulated NAV | Generated during collection |
 
 Four listed funds have no NAV rows in this period. Of the 1,870 funds that pass the static eligibility
-rules, 1,866 have observed NAVs. The Parquet key is the pair `(code, date)`. Its SHA-256 checksum is
+rules, 1,866 have observed NAVs (1,865 by 2023-09-30). The Parquet key is the pair `(code, date)`. Its SHA-256 checksum is
 `1e0430549f2c93ab32ec7f1dc03bbd9767a7f33e9e6284e6c75e560e9edac755`.
 
 `fund_nav.parquet` stores NAVs as scaled integers to keep the file small:

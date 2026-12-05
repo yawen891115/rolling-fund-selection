@@ -15,6 +15,7 @@ from fundsel import factors as F  # noqa: E402
 from fundsel.backtest import run_backtest  # noqa: E402
 from fundsel.config import Config  # noqa: E402
 from fundsel.metrics import max_drawdown, perf_stats  # noqa: E402
+from fundsel.pipeline import evaluation_windows  # noqa: E402
 from fundsel.portfolio import risk_contributions, risk_parity_weights, select_funds  # noqa: E402
 from fundsel.reduce import RFSelectReducer  # noqa: E402
 from fundsel.walkforward import oos_signal_dates, retrain_blocks, split_dates  # noqa: E402
@@ -153,3 +154,19 @@ def test_random_forest_selection_keeps_the_informative_factors():
     assert list(reducer.keep) == [3, 17]
     assert reducer.transform(X).shape == (3000, 2)
     assert np.array_equal(reducer.transform(X), X[:, [3, 17]])
+
+
+def test_nothing_after_the_end_date_is_read(tmp_path):
+    rows = pd.DataFrame({"code": ["000001"] * 4, "date": [20230927, 20230928, 20231009, 20241231],
+                         "unit_nav_e4": 10000, "acc_nav_e4": 10000, "ret_pct_e2": 100, "dividend": ""})
+    rows.to_parquet(tmp_path / "fund_nav.parquet", index=False)
+    assert D.load_nav(tmp_path, end="2023-09-30")["date"].max() == pd.Timestamp("2023-09-28")
+    assert len(D.load_nav(tmp_path)) == 4
+
+
+def test_evaluation_windows_follow_the_config():
+    default = evaluation_windows(Config())
+    assert list(default) == ["2019-2022", "2023 hold-out", "2019-2023"]
+    assert default["2023 hold-out"] == ("2023-01-01", "2023-09-30")
+    longer = evaluation_windows(Config(holdout_end="2024-12-31"))
+    assert list(longer) == ["2019-2022", "2023-2024 hold-out", "2019-2024"]

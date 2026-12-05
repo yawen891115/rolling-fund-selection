@@ -1,9 +1,9 @@
 """End-to-end run: data -> 30 factors -> labels -> walk-forward -> portfolios -> metrics -> files.
 
-Evaluation windows (all out-of-sample):
-    2019-2022   main window
-    2023-2024   hold-out window, same annual retraining rule
-    2019-2024   both together
+Evaluation windows (all out-of-sample; the dates come from Config):
+    2019-2022       main window
+    2023 hold-out   Jan-Sep 2023, same annual retraining rule
+    2019-2023       both together
 The backtest is causal, so the 2019-2022 slice of one continuous run equals a run that stops in 2022.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ from . import factors as F
 from . import metrics as M
 from . import report
 from . import walkforward as WF
-from .config import Config
+from .config import Config, years
 from .model import rank_ic_by_date
 from .report import NAMES, ORDER
 from .sensitivity import run_sensitivity
@@ -56,10 +56,10 @@ class Results:
 
 
 def evaluation_windows(cfg: Config) -> dict[str, tuple[str, str]]:
-    day_after_main = (pd.Timestamp(cfg.test_end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    return {"2019-2022": (cfg.test_start, cfg.test_end),
-            "2023-2024 hold-out": (day_after_main, cfg.holdout_end),
-            "2019-2024": (cfg.test_start, cfg.holdout_end)}
+    after_main = (pd.Timestamp(cfg.test_end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    return {years(cfg.test_start, cfg.test_end): (cfg.test_start, cfg.test_end),
+            f"{years(after_main, cfg.holdout_end)} hold-out": (after_main, cfg.holdout_end),
+            years(cfg.test_start, cfg.holdout_end): (cfg.test_start, cfg.holdout_end)}
 
 
 # ---------------------------------------------------------------------------
