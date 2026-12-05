@@ -19,10 +19,9 @@ rules, 1,866 have observed NAVs. The Parquet key is the pair `(code, date)`. Its
 
 ## How it was collected
 
-The committed files were collected with the browser scripts in `scripts/browser/`, which run the same requests
-and selection logic as `scripts/download_data.py` inside a browser tab on each source site. They were then
-converted with `scripts/convert_browser_data.py`. `tests/test_browser_roundtrip.py` checks that both paths
-decode to identical values.
+The committed files were fetched in one browser session from the two providers' public endpoints, using the
+same requests and selection rules as `scripts/download_data.py`. The browser scripts are no longer in the tree;
+they are in the git history at commit `1a9242e` (`scripts/browser/`).
 
 To rebuild the dataset from scratch:
 
