@@ -35,10 +35,15 @@ def _num(s: pd.Series, scale: float) -> np.ndarray:
     return pd.to_numeric(s, errors="coerce").to_numpy(dtype="float64", na_value=np.nan) / scale
 
 
-def load_nav(raw_dir: str | Path, codes=None) -> pd.DataFrame:
+def load_nav(raw_dir: str | Path, codes=None, end: str | None = None) -> pd.DataFrame:
+    """NAV rows for `codes`, up to and including `end` (ISO date; None = the whole file)."""
     columns = ["code", "date", "unit_nav_e4", "acc_nav_e4", "ret_pct_e2"]
-    filters = [("code", "in", codes)] if codes is not None else None
-    df = pd.read_parquet(Path(raw_dir) / "fund_nav.parquet", columns=columns, filters=filters,
+    filters = []
+    if codes is not None:
+        filters.append(("code", "in", codes))
+    if end is not None:
+        filters.append(("date", "<=", int(end.replace("-", ""))))   # dates are stored as YYYYMMDD integers
+    df = pd.read_parquet(Path(raw_dir) / "fund_nav.parquet", columns=columns, filters=filters or None,
                          engine="pyarrow", use_threads=False, pre_buffer=False)
     codes = df["code"].astype("category").map(lambda code: str(code).zfill(6)).astype("category")
     dates = df["date"].astype("category")
@@ -132,50 +137,68 @@ def tag_universe(funds: pd.DataFrame, cfg: Config) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # 4. assemble
 # ---------------------------------------------------------------------------
-def load_market_data(cfg: Config) -> MarketData:
-    raw = Path(cfg.raw_dir)
-    source = ds.dataset(raw / "fund_nav.parquet", format="parquet")
-    fund_codes = set()
+def _fund_codes(source) -> list[str]:
+    codes = set()
     for batch in source.to_batches(columns=["code"], batch_size=65536, use_threads=False):
-        fund_codes.update(batch.column(0).unique().to_pylist())
-    if not fund_codes or None in fund_codes:
+        codes.update(batch.column(0).unique().to_pylist())
+    if not codes or None in codes:
         raise ValueError("The NAV snapshot requires at least one fund and a code for every row.")
-    codes = sorted(fund_codes)
-    # Keep each fund's complete history in one batch so a missing growth rate can use its previous NAV.
-    groups = [codes[i:i + 128] for i in range(0, len(codes), 128)]
-    funds = tag_universe(load_funds(raw), cfg)
-    bclose = load_benchmarks(raw)
+    return sorted(codes)
 
-    # Trading calendar: every date on which an index prints, minus weekends and Jan 1. CSIndex's
-    # date-range queries add a spurious Jan-1 row carrying the next session's close; Jan 1 and weekends
-    # are never A-share trading days. (Funds publish half-year-end NAVs on weekends too; to_calendar
-    # folds those into the next trading day.)
-    main = bclose[bclose["index_code"] == cfg.benchmark].sort_values("date")
+
+def _trading_calendar(source, codes: list[str], bclose: pd.DataFrame, main: pd.DataFrame) -> pd.DatetimeIndex:
+    """Every date on which an index prints, minus weekends and Jan 1.
+
+    CSIndex's date-range queries add a spurious Jan-1 row carrying the next session's close; Jan 1 and
+    weekends are never A-share trading days. (Funds publish half-year-end NAVs on weekends too;
+    to_calendar folds those into the next trading day.)
+    Without a benchmark file, use the days on which at least half of the funds report a NAV.
+    """
     if len(main) > 250:
         cal = pd.DatetimeIndex(sorted(set(bclose["date"])))
-        calendar = cal[(cal.weekday < 5) & ~((cal.month == 1) & (cal.day == 1))]
-    else:  # no benchmark file: use days on which at least half of the funds report a NAV
-        counts = []
-        for group in groups:
-            pairs = source.to_table(columns=["code", "date"], filter=ds.field("code").isin(group),
-                                    use_threads=False).to_pandas(categories=["code"])
-            counts.append(pairs.groupby("date")["code"].nunique())
-        cnt = pd.concat(counts, axis=1).sum(axis=1).sort_index()
-        cnt.index = pd.to_datetime(cnt.index.astype(str), format="%Y%m%d")
-        calendar = pd.DatetimeIndex(cnt[cnt >= 0.5 * cnt.rolling(20, min_periods=1).max()].index).sort_values()
+        return cal[(cal.day_of_week < 5) & ~((cal.month == 1) & (cal.day == 1))]
+    counts = []
+    for group in _batches(codes):
+        pairs = source.to_table(columns=["code", "date"], filter=ds.field("code").isin(group),
+                                use_threads=False).to_pandas(categories=["code"])
+        counts.append(pairs.groupby("date")["code"].nunique())
+    cnt = pd.concat(counts, axis=1).sum(axis=1).sort_index()
+    cnt.index = pd.to_datetime(cnt.index.astype(str), format="%Y%m%d")
+    return pd.DatetimeIndex(cnt[cnt >= 0.5 * cnt.rolling(20, min_periods=1).max()].index).sort_values()
 
-    eligible_codes = set(funds.loc[funds["eligible"], "code"])
+
+def _batches(codes: list[str], size: int = 128) -> list[list[str]]:
+    """Each fund's complete history is read in one batch so a missing growth rate can use its previous NAV."""
+    return [codes[i:i + size] for i in range(0, len(codes), size)]
+
+
+def _return_matrix(raw: Path, codes: list[str], eligible: set, calendar: pd.DatetimeIndex,
+                   max_abs: float, end: str) -> tuple[pd.DataFrame, dict]:
     parts, stats = [], {}
-    for group in groups:
-        ret_long, batch_stats = clean_returns(load_nav(raw, group), cfg.max_daily_abs_ret)
+    for group in _batches(codes):
+        ret_long, batch_stats = clean_returns(load_nav(raw, group, end), max_abs)
         for key, value in batch_stats.items():
             stats[key] = stats.get(key, 0) + value
-        selected = ret_long.loc[ret_long["code"].isin(eligible_codes)]
+        selected = ret_long.loc[ret_long["code"].isin(eligible)]
         if not selected.empty:
             parts.append(to_calendar(selected, calendar))
     if not parts:
         raise ValueError("The NAV snapshot contains no observations for eligible funds.")
-    R = pd.concat(parts, axis=1).sort_index(axis=1)
+    return pd.concat(parts, axis=1).sort_index(axis=1), stats
+
+
+def load_market_data(cfg: Config) -> MarketData:
+    raw = Path(cfg.raw_dir)
+    source = ds.dataset(raw / "fund_nav.parquet", format="parquet")
+    codes = _fund_codes(source)
+    funds = tag_universe(load_funds(raw), cfg)
+    bclose = load_benchmarks(raw)
+    main = bclose[bclose["index_code"] == cfg.benchmark].sort_values("date")
+    calendar = _trading_calendar(source, codes, bclose, main)
+    calendar = calendar[calendar <= pd.Timestamp(cfg.holdout_end)]   # NAVs after the end date are never read
+
+    eligible = set(funds.loc[funds["eligible"], "code"])
+    R, stats = _return_matrix(raw, codes, eligible, calendar, cfg.max_daily_abs_ret, cfg.holdout_end)
 
     if len(main) > 250:   # a few sessions are missing for 930950: carry the close forward
         bench = main.set_index("date")["close"].reindex(calendar).ffill().pct_change()
@@ -188,7 +211,7 @@ def load_market_data(cfg: Config) -> MarketData:
                    .reindex(calendar).ffill() if len(bclose) else pd.DataFrame(index=calendar))
     report = {
         "nav_rows": stats["rows"], "funds_in_file": len(codes),
-        "funds_eligible": int(len(eligible_codes)), "funds_in_matrix": int(R.shape[1]),
+        "funds_eligible": int(len(eligible)), "funds_in_matrix": int(R.shape[1]),
         "calendar": [str(calendar[0].date()), str(calendar[-1].date()), int(len(calendar))],
         "benchmark_source": bench_src, **stats,
     }

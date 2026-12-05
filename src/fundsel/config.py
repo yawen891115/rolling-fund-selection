@@ -10,6 +10,12 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 
 
+def years(start: str, end: str) -> str:
+    """'2019-2022' for two ISO dates (just '2023' when both fall in one year)."""
+    first, last = start[:4], end[:4]
+    return first if first == last else f"{first}-{last}"
+
+
 @dataclass
 class Config:
     # ---------------- paths ----------------
@@ -27,7 +33,7 @@ class Config:
     first_signal: str = "2015-12-31"  # first month-end with factors (2 years of look-back before it)
     test_start: str = "2019-01-01"    # out-of-sample start
     test_end: str = "2022-12-31"      # out-of-sample end (the 2019-2022 window)
-    holdout_end: str = "2024-12-31"   # end of the second evaluation window
+    holdout_end: str = "2023-09-30"   # last day of data used (nothing later is read) and end of the hold-out
 
     # ---------------- representation ----------------
     n_components: int = 6             # both PCA and the autoencoder compress 30 factors to 6 dims
@@ -38,6 +44,10 @@ class Config:
     ae_epochs: int = 200
     ae_patience: int = 15
     ae_trials: int = 8                # Optuna trials for the AE (objective: validation reconstruction MSE)
+
+    # ---------------- random-forest factor selection ----------------
+    rf_trees: int = 200               # fixed in advance, not tuned
+    rf_min_leaf: int = 100            # large leaves: the label is very noisy
 
     # ---------------- ranking model (LightGBM) ----------------
     lgbm_trials: int = 25             # Optuna trials for LightGBM (objective: mean validation Rank IC)
@@ -57,7 +67,7 @@ class Config:
     benchmark: str = "930950"         # CSI Equity Fund Index (中证偏股型基金指数)
     seed: int = 42
 
-    methods: tuple = field(default=("pca", "ae", "raw"))
+    methods: tuple = field(default=("pca", "ae", "rf", "raw"))
 
     def to_dict(self) -> dict:
         return asdict(self)

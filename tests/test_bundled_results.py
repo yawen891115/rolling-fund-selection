@@ -1,6 +1,6 @@
 """Replay the reference portfolios from the checked-in data and monthly holdings."""
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -8,9 +8,9 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from fundsel.backtest import run_backtest
-from fundsel.config import Config
-from fundsel.data import load_market_data
+from fundsel.backtest import run_backtest  # noqa: E402
+from fundsel.config import Config  # noqa: E402
+from fundsel.data import load_market_data  # noqa: E402
 
 
 def test_bundled_holdings_reproduce_nav_and_fees():

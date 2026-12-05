@@ -57,71 +57,91 @@ def retrain_blocks(sig: pd.DatetimeIndex, calendar: pd.DatetimeIndex, lag: int) 
     return {int(y): sig[years == y] for y in sorted(set(years))}
 
 
+def _features(df: pd.DataFrame) -> np.ndarray:
+    return df[FACTOR_NAMES].to_numpy(dtype="float32")
+
+
+def _labeled_rows(data: pd.DataFrame, dates: pd.DatetimeIndex) -> pd.DataFrame:
+    return data[data["y"].notna() & data["date"].isin(dates)]
+
+
+def split_dates(all_dates, label_end, cutoff, cfg):
+    """Signal dates usable at `cutoff` (label already known), then the train fold and validation fold."""
+    known = all_dates[(all_dates < cutoff) & (label_end.reindex(all_dates).to_numpy() <= cutoff)]
+    valid = known[-cfg.valid_months:]
+    train = known[: -(cfg.valid_months + cfg.embargo_months)]
+    return known, train, valid
+
+
+def _tune(data, train_dates, valid_dates, method, cfg):
+    """Fit the reducer on the train fold; Optuna picks LightGBM parameters on the validation fold."""
+    sub, val = _labeled_rows(data, train_dates), _labeled_rows(data, valid_dates)
+    reducer = make_reducer(method, cfg).fit(_features(sub), _features(val), y=sub["y"].to_numpy())
+    params, valid_ic, _ = tune_lgbm(reducer.transform(_features(sub)), sub["y"].to_numpy(),
+                                    reducer.transform(_features(val)), val["y"].to_numpy(),
+                                    val["date"].to_numpy(), cfg.lgbm_trials, cfg.seed)
+    ae_params = getattr(reducer, "params", None) if method == "ae" else None
+    return params, valid_ic, ae_params, len(val)
+
+
+def _refit_and_score(data, known_dates, block, method, params, ae_params, cfg):
+    """Refit reducer + LightGBM on every known label, then score the signal dates in `block`."""
+    full = _labeled_rows(data, known_dates)
+    X_full = _features(full)
+    reducer = make_reducer(method, cfg, ae_params=ae_params).fit(X_full, y=full["y"].to_numpy())
+    model = make_lgbm(params, cfg.seed).fit(reducer.transform(X_full), full["y"].to_numpy())
+    test = data[data["date"].isin(block)]
+    pred = model.predict(reducer.transform(_features(test)))
+    info = {"n_train_rows": int(len(full)), "n_test_rows": int(len(test)),
+            "reducer": reducer.info(X_full),
+            "feature_importance_gain": [round(float(v), 1) for v in
+                                        model.booster_.feature_importance("gain")]}
+    return test, pred, reducer, info
+
+
+def _retrain(data, label_end, all_dates, year, block, method, cfg, test_end):
+    """One yearly retrain: tune, refit, score. Returns scores, out-of-sample Rank IC, log entry, reducer."""
+    t0 = time.time()
+    cutoff = block[0]
+    known, train, valid = split_dates(all_dates, label_end, cutoff, cfg)
+    params, valid_ic, ae_params, n_valid_rows = _tune(data, train, valid, method, cfg)
+    test, pred, reducer, info = _refit_and_score(data, known, block, method, params, ae_params, cfg)
+    scores = pd.DataFrame({"date": test["date"].to_numpy(), "code": test["code"].to_numpy(), "score": pred})
+    ic = rank_ic_by_date(test["date"], test["fwd_ret"], pred)       # evaluation only
+    ic = ic[label_end.reindex(ic.index) <= pd.Timestamp(test_end)]
+    entry = {"method": method, "test_year": year, "cutoff": str(cutoff.date()),
+             "train_period": [str(known[0].date()), str(known[-1].date())],
+             "n_train_rows": info["n_train_rows"], "n_valid_rows": n_valid_rows,
+             "n_test_rows": info["n_test_rows"], "valid_ic": round(valid_ic, 4),
+             "oos_ic_mean": round(float(ic.mean()), 4), "best_params": params,
+             "reducer": info["reducer"], "feature_importance_gain": info["feature_importance_gain"],
+             "seconds": round(time.time() - t0, 1)}
+    return scores, ic, entry, reducer
+
+
 def run_walk_forward(data: pd.DataFrame, label_end: pd.Series, calendar: pd.DatetimeIndex,
                      cfg, method: str, test_end: str, verbose: bool = True) -> WFResult:
     """data: long table [date, code, 30 standardized factors, fwd_ret, y] with y = next-month percentile."""
     all_dates = pd.DatetimeIndex(sorted(data["date"].unique()))
     sig = oos_signal_dates(all_dates, cfg.test_start, test_end)
-    blocks = retrain_blocks(sig, calendar, cfg.exec_lag)
     res = WFResult(method=method, scores=pd.DataFrame(), oos_ic=pd.Series(dtype=float))
     score_frames, monthly_ics = [], []
-
-    for year, block in blocks.items():
-        t0 = time.time()
-        cutoff = block[0]
-        train_dates = all_dates[(all_dates < cutoff) & (label_end.reindex(all_dates).to_numpy() <= cutoff)]
-        valid_dates = train_dates[-cfg.valid_months:]
-        sub_dates = train_dates[: -(cfg.valid_months + cfg.embargo_months)]
-
-        labeled = data["y"].notna()
-        sub = data[labeled & data["date"].isin(sub_dates)]
-        val = data[labeled & data["date"].isin(valid_dates)]
-        n_valid_rows = len(val)
-
-        def X(df):
-            return df[FACTOR_NAMES].to_numpy(dtype="float32")
-
-        # ---- 1) fit the reducer on the train fold, tune LightGBM on the validation fold
-        red = make_reducer(method, cfg).fit(X(sub), X(val))
-        params, valid_ic, trials = tune_lgbm(red.transform(X(sub)), sub["y"].to_numpy(),
-                                             red.transform(X(val)), val["y"].to_numpy(),
-                                             val["date"].to_numpy(), cfg.lgbm_trials, cfg.seed)
-        # ---- 2) refit everything on the full training window with the chosen parameters
-        ae_params = getattr(red, "params", None) if method == "ae" else None
-        del red, sub, val
-        full = data[labeled & data["date"].isin(train_dates)]
-        red_full = make_reducer(method, cfg, ae_params=ae_params).fit(X(full))
-        Z_full = red_full.transform(X(full))
-        model = make_lgbm(params, cfg.seed).fit(Z_full, full["y"].to_numpy())
-
-        # ---- 3) score the next 12 month-ends (out-of-sample)
-        test = data[data["date"].isin(block)]
-        pred = model.predict(red_full.transform(X(test)))
-        score_frames.append(pd.DataFrame({"date": test["date"].to_numpy(),
-                                          "code": test["code"].to_numpy(), "score": pred}))
-        ic = rank_ic_by_date(test["date"], test["fwd_ret"], pred)   # evaluation only
-        ic = ic[label_end.reindex(ic.index) <= pd.Timestamp(test_end)]
+    for year, block in retrain_blocks(sig, calendar, cfg.exec_lag).items():
+        scores, ic, entry, reducer = _retrain(data, label_end, all_dates, year, block, method, cfg, test_end)
+        score_frames.append(scores)
         monthly_ics.append(ic)
-
-        entry = {
-            "method": method, "test_year": year, "cutoff": str(cutoff.date()),
-            "train_period": [str(train_dates[0].date()), str(train_dates[-1].date())],
-            "n_train_rows": int(len(full)), "n_valid_rows": n_valid_rows, "n_test_rows": int(len(test)),
-            "valid_ic": round(valid_ic, 4), "oos_ic_mean": round(float(ic.mean()), 4),
-            "best_params": params, "reducer": red_full.info(X(full)),
-            "feature_importance_gain": [round(float(v), 1) for v in
-                                        model.booster_.feature_importance("gain")],
-            "seconds": round(time.time() - t0, 1),
-        }
         res.log.append(entry)
-        res.reducers[year] = red_full
-        del model, Z_full, full, test
+        res.reducers[year] = reducer
         if verbose:
-            extra = entry["reducer"].get("cum_explained", entry["reducer"].get("recon_r2", ""))
-            print(f"    [{method}] {year}: train {entry['train_period'][0]}..{entry['train_period'][1]} "
-                  f"({entry['n_train_rows']} rows)  valid IC {valid_ic:+.3f}  OOS IC {ic.mean():+.3f}  "
-                  f"repr {extra}  {entry['seconds']}s", flush=True)
-
+            print(_progress_line(entry, ic), flush=True)
     res.scores = pd.concat(score_frames, ignore_index=True)
     res.oos_ic = pd.concat(monthly_ics)
     return res
+
+
+def _progress_line(entry: dict, ic: pd.Series) -> str:
+    info = entry["reducer"]
+    repr_summary = info.get("cum_explained", info.get("recon_r2", ""))
+    return (f"    [{entry['method']}] {entry['test_year']}: "
+            f"train {entry['train_period'][0]}..{entry['train_period'][1]} ({entry['n_train_rows']} rows)  "
+            f"valid IC {entry['valid_ic']:+.3f}  OOS IC {ic.mean():+.3f}  repr {repr_summary}  {entry['seconds']}s")

@@ -6,7 +6,6 @@ import importlib.util
 import json
 import sys
 import types
-import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -110,14 +109,11 @@ def test_end_to_end(tmp_path, monkeypatch):
     assert set(funds["code"]) == {"000001", "000011", "110011", "000404"}, funds
 
     # 3) end to end
-    zip_path = tmp / "upload.zip"
     monkeypatch.setattr(sys, "argv", ["download_data.py", "--out", str(tmp / "raw"), "--start", "2018-09-01",
-                                     "--end", "2018-12-31", "--workers", "2", "--limit", "10", "--zip", str(zip_path)])
+                                     "--end", "2018-12-31", "--workers", "2", "--limit", "10"])
     mod.main()
-    with zipfile.ZipFile(zip_path) as z:
-        names = set(z.namelist())
-    assert {"data/raw/fund_nav.parquet", "data/raw/fund_list.csv",
-            "data/raw/benchmarks.csv", "data/raw/download_report.json"} <= names
+    names = {p.name for p in (tmp / "raw").iterdir()}
+    assert {"fund_nav.parquet", "fund_list.csv", "benchmarks.csv", "download_report.json"} <= names
 
     nav = pd.read_parquet(tmp / "raw" / "fund_nav.parquet")
     assert nav["code"].nunique() == 3          # 000404 returns 404 -> no data

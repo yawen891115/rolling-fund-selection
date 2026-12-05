@@ -12,7 +12,7 @@
     "first_signal": "2015-12-31",
     "test_start": "2019-01-01",
     "test_end": "2022-12-31",
-    "holdout_end": "2024-12-31",
+    "holdout_end": "2023-09-30",
     "n_components": 6,
     "winsor_q": 0.01,
     "ae_hidden_choices": [
@@ -23,6 +23,8 @@
     "ae_epochs": 200,
     "ae_patience": 15,
     "ae_trials": 8,
+    "rf_trees": 200,
+    "rf_min_leaf": 100,
     "lgbm_trials": 25,
     "valid_months": 12,
     "embargo_months": 1,
@@ -38,21 +40,22 @@
     "methods": [
       "pca",
       "ae",
+      "rf",
       "raw"
     ]
   },
   "data_report": {
-    "nav_rows": 3128021,
+    "nav_rows": 2453701,
     "funds_in_file": 2233,
     "funds_eligible": 1870,
-    "funds_in_matrix": 1866,
+    "funds_in_matrix": 1865,
     "calendar": [
       "2014-01-02",
-      "2024-12-31",
-      2677
+      "2023-09-28",
+      2375
     ],
     "benchmark_source": "csindex:930950",
-    "rows": 3128021,
+    "rows": 2453701,
     "filled_from_acc_nav": 0,
     "dropped_abs_gt_max": 1,
     "missing_after_clean": 1
@@ -62,15 +65,15 @@
       "2019-01-01",
       "2022-12-31"
     ],
-    "2023-2024 hold-out": [
+    "2023 hold-out": [
       "2023-01-01",
-      "2024-12-31"
+      "2023-09-30"
     ],
-    "2019-2024": [
+    "2019-2023": [
       "2019-01-01",
-      "2024-12-31"
+      "2023-09-30"
     ]
   },
   "first_trading_day": "2019-01-02",
-  "minutes": 20.6
+  "minutes": 22.8
 }

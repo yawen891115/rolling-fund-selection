@@ -2,15 +2,21 @@
 
     PCAReducer       linear: the first 6 principal components
     AEReducer        non-linear: autoencoder 30 -> h -> 6 -> h -> 30, keep the 6-unit bottleneck
+    RFSelectReducer  selection: the 6 original factors a random forest finds most important
     IdentityReducer  no reduction, all 30 factors (ablation: does compression help at all?)
 
 Same interface as sklearn: fit on the training window only, then transform train and test rows.
+Only the random forest uses the label `y`; the other reducers ignore it.
 """
 from __future__ import annotations
 
 import numpy as np
 import optuna
 from sklearn.decomposition import PCA
+from sklearn.ensemble import RandomForestRegressor
+
+from .factors import FACTOR_NAMES
+
 
 def recon_r2(X: np.ndarray, X_hat: np.ndarray) -> float:
     """Reconstruction R^2 = 1 - SSE / total variance (for PCA this equals the explained variance)."""
@@ -20,7 +26,7 @@ def recon_r2(X: np.ndarray, X_hat: np.ndarray) -> float:
 class IdentityReducer:
     name = "raw"
 
-    def fit(self, X, X_valid=None):
+    def fit(self, X, X_valid=None, y=None):
         return self
 
     def transform(self, X):
@@ -36,7 +42,7 @@ class PCAReducer:
     def __init__(self, n_components: int = 6, seed: int = 42):
         self.pca = PCA(n_components=n_components, random_state=seed)
 
-    def fit(self, X, X_valid=None):
+    def fit(self, X, X_valid=None, y=None):
         self.pca.fit(X)
         return self
 
@@ -50,6 +56,32 @@ class PCAReducer:
         if X is not None:
             out["recon_r2"] = round(recon_r2(X, self.pca.inverse_transform(self.pca.transform(X))), 4)
         return out
+
+
+class RFSelectReducer:
+    """Keep the k factors with the highest random-forest importance (impurity decrease) on the training
+    window. The forest settings are fixed in advance, not tuned."""
+
+    name = "rf"
+
+    def __init__(self, n_components: int = 6, trees: int = 200, min_leaf: int = 100, seed: int = 42):
+        self.k, self.trees, self.min_leaf, self.seed = n_components, trees, min_leaf, seed
+        self.keep = None
+        self.importance = None
+
+    def fit(self, X, X_valid=None, y=None):
+        forest = RandomForestRegressor(n_estimators=self.trees, min_samples_leaf=self.min_leaf,
+                                       n_jobs=2, random_state=self.seed).fit(X, y)
+        self.importance = forest.feature_importances_
+        self.keep = np.sort(np.argsort(-self.importance)[: self.k])
+        return self
+
+    def transform(self, X):
+        return X[:, self.keep]
+
+    def info(self, X=None):
+        return {"selected": [FACTOR_NAMES[i] for i in self.keep],
+                "importance_share": round(float(self.importance[self.keep].sum()), 4)}
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +114,7 @@ class AEReducer:
         if torch is None:
             return self._train_sklearn(X, X_val, hidden, lr, wd)
         from collections import OrderedDict
+
         from torch import nn
 
         torch.manual_seed(self.seed)
@@ -125,7 +158,7 @@ class AEReducer:
         return m, float(((m.predict(X_val) - X_val) ** 2).mean()), m.n_iter_
 
     # ---- public API
-    def fit(self, X, X_valid=None):
+    def fit(self, X, X_valid=None, y=None):
         if X_valid is None:                            # no validation set given: hold out the last 10% (in time)
             cut = int(len(X) * 0.9)
             X, X_valid = X[:cut], X[cut:]
@@ -176,6 +209,8 @@ def make_reducer(method: str, cfg, ae_params: dict | None = None):
     if method == "ae":
         return AEReducer(cfg.n_components, cfg.ae_hidden_choices, cfg.ae_epochs, cfg.ae_patience,
                          cfg.ae_trials, cfg.seed, params=ae_params)
+    if method == "rf":
+        return RFSelectReducer(cfg.n_components, cfg.rf_trees, cfg.rf_min_leaf, cfg.seed)
     if method == "raw":
         return IdentityReducer()
     raise ValueError(method)
