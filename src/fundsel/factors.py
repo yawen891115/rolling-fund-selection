@@ -98,77 +98,92 @@ def _safe(a):
 
 
 # ---------------------------------------------------------------------------
-# the 30 factors on one date
+# the 30 factors on one date, one function per group
 # ---------------------------------------------------------------------------
+def _lookback(Rw: np.ndarray, bw: np.ndarray, days: int) -> tuple[np.ndarray, np.ndarray]:
+    """The last `days` rows of fund returns (days x N) and benchmark returns; missing values become 0."""
+    return np.nan_to_num(Rw[-days:]), np.nan_to_num(bw[-days:])
+
+
+def _tracking_error(W: np.ndarray, x: np.ndarray) -> np.ndarray:
+    return (W - x[:, None]).std(axis=0, ddof=1) * np.sqrt(ANN)
+
+
+def _return_24m(Rw: np.ndarray) -> np.ndarray:
+    """24-month return; NaN unless 504 days are available and at least 90% of them have a NAV."""
+    if Rw.shape[0] < 504:
+        return np.full(Rw.shape[1], np.nan)
+    W = Rw[-504:]
+    enough = np.isfinite(W).sum(axis=0) >= 0.9 * 504
+    return np.where(enough, _cum(np.nan_to_num(W)), np.nan)
+
+
+def _momentum_factors(Rw, bw) -> dict[str, np.ndarray]:
+    W1, _ = _lookback(Rw, bw, 21)
+    W3, _ = _lookback(Rw, bw, 63)
+    W6, x6 = _lookback(Rw, bw, 126)
+    W, _ = _lookback(Rw, bw, 252)
+    return {"ret_1m": _cum(W1), "ret_3m": _cum(W3), "ret_6m": _cum(W6), "ret_12m": _cum(W),
+            "mom_12_1": _cum(W[:-21]), "ret_24m": _return_24m(Rw),
+            "exret_6m": _cum(W6) - (np.prod(1.0 + x6) - 1.0)}
+
+
+def _risk_factors(Rw, bw) -> dict[str, np.ndarray]:
+    W3, _ = _lookback(Rw, bw, 63)
+    W6, _ = _lookback(Rw, bw, 126)
+    W, x = _lookback(Rw, bw, 252)
+    return {"vol_3m": _ann_vol(W3), "vol_12m": _ann_vol(W), "downvol_12m": _downvol(W),
+            "mdd_6m": _mdd(W6), "mdd_12m": _mdd(W), "cvar_12m": _cvar(W),
+            "te_12m": _tracking_error(W, x)}
+
+
+def _risk_adjusted_factors(Rw, bw, rf: float) -> dict[str, np.ndarray]:
+    W6, _ = _lookback(Rw, bw, 126)
+    W, x = _lookback(Rw, bw, 252)
+    ann_ret = _ann_ret(W)
+    active_mean = (W - x[:, None]).mean(axis=0)
+    return {"sharpe_6m": (_ann_ret(W6) - rf) / _ann_vol(W6),
+            "sharpe_12m": (ann_ret - rf) / _ann_vol(W),
+            "sortino_12m": (ann_ret - rf) / _downvol(W),
+            "calmar_12m": ann_ret / np.abs(_mdd(W)),
+            "ir_12m": active_mean * ANN / _tracking_error(W, x)}
+
+
+def _attribution_factors(Rw, bw, rf: float) -> dict[str, np.ndarray]:
+    """CAPM  y = a + b*x + e  and Treynor-Mazuy  y = a + b*x + g*x^2 + e  on excess returns."""
+    W, x = _lookback(Rw, bw, 252)
+    y, xe = W - rf / ANN, x - rf / ANN
+    X1 = np.column_stack([np.ones_like(xe), xe])
+    coef = _ols(X1, y)
+    resid = y - X1 @ coef
+    sst = ((y - y.mean(axis=0)) ** 2).sum(axis=0)
+    X2 = np.column_stack([np.ones_like(xe), xe, xe ** 2])
+    up, down = x > 0, x < 0
+    return {"alpha_12m": coef[0] * ANN, "beta_12m": coef[1],
+            "r2_12m": 1.0 - (resid ** 2).sum(axis=0) / sst,
+            "resid_vol_12m": resid.std(axis=0, ddof=2) * np.sqrt(ANN),
+            "tm_gamma_12m": _ols(X2, y)[2],
+            "up_cap_12m": W[up].mean(axis=0) / x[up].mean(),
+            "down_cap_12m": W[down].mean(axis=0) / x[down].mean()}
+
+
+def _consistency_factors(Rw, bw) -> dict[str, np.ndarray]:
+    W, x = _lookback(Rw, bw, 252)
+    nav = _nav(W)
+    return {"winrate_12m": (W > x[:, None]).mean(axis=0),
+            "skew_12m": stats.skew(W, axis=0, bias=False),
+            "kurt_12m": stats.kurtosis(W, axis=0, fisher=True, bias=False),
+            "dist_high_12m": nav[-1] / nav.max(axis=0) - 1.0}
+
+
 def factors_at(Rw: np.ndarray, bw: np.ndarray, rf: float) -> dict[str, np.ndarray]:
     """Rw: (look-back days x N) returns whose last row is today (NaN = no NAV); bw: benchmark returns.
     Needs at least 252 rows; ret_24m is only computed when 504 rows are available.
     """
-
-    def win(L):
-        W = Rw[-L:]
-        valid = np.isfinite(W).sum(axis=0) >= 0.9 * L      # >= 90% of days must have data
-        return np.nan_to_num(W), np.nan_to_num(bw[-L:]), valid
-
-    rf_d = rf / ANN
-    W1, _, _ = win(21)
-    W3, _, _ = win(63)
-    W6, x6, _ = win(126)
-    W, x, _ = win(252)
-    f: dict[str, np.ndarray] = {}
-
-    # ---- return / momentum
-    f["ret_1m"], f["ret_3m"], f["ret_6m"], f["ret_12m"] = _cum(W1), _cum(W3), _cum(W6), _cum(W)
-    f["mom_12_1"] = _cum(W[:-21])
-    if Rw.shape[0] >= 504:
-        W24, _, ok24 = win(504)
-        f["ret_24m"] = np.where(ok24, _cum(W24), np.nan)
-    else:
-        f["ret_24m"] = np.full(Rw.shape[1], np.nan)
-    f["exret_6m"] = _cum(W6) - (np.prod(1.0 + x6) - 1.0)
-
     with np.errstate(divide="ignore", invalid="ignore"):
-        # ---- risk
-        ann_ret12, vol12 = _ann_ret(W), _ann_vol(W)
-        active = W - x[:, None]
-        te = active.std(axis=0, ddof=1) * np.sqrt(ANN)
-        f["vol_3m"], f["vol_12m"] = _ann_vol(W3), vol12
-        f["downvol_12m"] = _downvol(W)
-        f["mdd_6m"], f["mdd_12m"] = _mdd(W6), _mdd(W)
-        f["cvar_12m"] = _cvar(W)
-        f["te_12m"] = te
-
-        # ---- risk-adjusted return
-        f["sharpe_6m"] = (_ann_ret(W6) - rf) / _ann_vol(W6)
-        f["sharpe_12m"] = (ann_ret12 - rf) / vol12
-        f["sortino_12m"] = (ann_ret12 - rf) / f["downvol_12m"]
-        f["calmar_12m"] = ann_ret12 / np.abs(f["mdd_12m"])
-        f["ir_12m"] = active.mean(axis=0) * ANN / te
-
-        # ---- attribution & timing:  CAPM  y = a + b*x + e ;  Treynor-Mazuy  y = a + b*x + g*x^2 + e
-        y, xe = W - rf_d, x - rf_d
-        X1 = np.column_stack([np.ones_like(xe), xe])
-        c1 = _ols(X1, y)
-        resid = y - X1 @ c1
-        sst = ((y - y.mean(axis=0)) ** 2).sum(axis=0)
-        f["alpha_12m"] = c1[0] * ANN
-        f["beta_12m"] = c1[1]
-        f["r2_12m"] = 1.0 - (resid ** 2).sum(axis=0) / sst
-        f["resid_vol_12m"] = resid.std(axis=0, ddof=2) * np.sqrt(ANN)
-        X2 = np.column_stack([np.ones_like(xe), xe, xe ** 2])
-        f["tm_gamma_12m"] = _ols(X2, y)[2]
-        up, dn = x > 0, x < 0
-        f["up_cap_12m"] = W[up].mean(axis=0) / x[up].mean()
-        f["down_cap_12m"] = W[dn].mean(axis=0) / x[dn].mean()
-
-        # ---- consistency
-        f["winrate_12m"] = (W > x[:, None]).mean(axis=0)
-        f["skew_12m"] = stats.skew(W, axis=0, bias=False)
-        f["kurt_12m"] = stats.kurtosis(W, axis=0, fisher=True, bias=False)
-        nav = _nav(W)
-        f["dist_high_12m"] = nav[-1] / nav.max(axis=0) - 1.0
-
-    return {k: _safe(v) for k, v in f.items()}
+        groups = (_momentum_factors(Rw, bw), _risk_factors(Rw, bw), _risk_adjusted_factors(Rw, bw, rf),
+                  _attribution_factors(Rw, bw, rf), _consistency_factors(Rw, bw))
+    return {name: _safe(values) for group in groups for name, values in group.items()}
 
 
 # ---------------------------------------------------------------------------

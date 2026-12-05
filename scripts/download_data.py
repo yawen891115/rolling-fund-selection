@@ -31,7 +31,6 @@ import re
 import sys
 import threading
 import time
-import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -306,7 +305,7 @@ def validate(nav: pd.DataFrame) -> dict:
 # ----------------------------------------------------------------------------
 # main
 # ----------------------------------------------------------------------------
-def main() -> None:
+def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Download mutual-fund NAVs (Eastmoney) and CSI benchmarks")
     ap.add_argument("--out", default="data/raw", help="output directory")
     ap.add_argument("--start", default="2014-01-01")
@@ -315,15 +314,10 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=0, help="only the first N funds (smoke test)")
     ap.add_argument("--include-new", action="store_true", help="also download funds launched from 2022 on")
     ap.add_argument("--refresh", action="store_true", help="ignore the cache and re-download")
-    ap.add_argument("--zip", default="", help="optionally also pack the outputs into this zip file")
-    args = ap.parse_args()
+    return ap.parse_args()
 
-    out = Path(args.out)
-    cache = out / "nav_cache"
-    cache.mkdir(parents=True, exist_ok=True)
-    t0 = time.time()
 
-    print("[1/4] fund list (Eastmoney) ...", flush=True)
+def select_funds(args: argparse.Namespace) -> pd.DataFrame:
     funds = get_fund_list(UNIVERSE_TYPES, args.include_new)
     if len(funds) < 200:  # type names changed upstream: say so instead of silently using a tiny sample
         import akshare as ak
@@ -332,46 +326,39 @@ def main() -> None:
         print(ak.fund_name_em()["基金类型"].value_counts().head(25).to_string())
         if not args.limit:
             sys.exit(1)
-    if args.limit:
-        funds = funds.head(args.limit)
-    print(f"      {len(funds)} funds ({' + '.join(UNIVERSE_TYPES)}, one share class per fund)")
+    return funds.head(args.limit) if args.limit else funds
 
-    print(f"[2/4] NAV histories, {args.workers} workers, cache: {cache}", flush=True)
+
+def download_navs(funds: pd.DataFrame, cache: Path, args: argparse.Namespace, t0: float) -> dict:
+    """Fetch every missing fund into the cache (one parquet per fund). Returns {code: error}."""
     todo = [c for c in funds["code"] if args.refresh or not (cache / f"{c}.parquet").exists()]
     failed, done = {}, len(funds) - len(todo)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futs = {pool.submit(fetch_one, c): c for c in todo}
-        for fut in as_completed(futs):
-            code = futs[fut]
+        futures = {pool.submit(fetch_one, c): c for c in todo}
+        for future in as_completed(futures):
+            code = futures[future]
             try:
-                df = fut.result()
-                df.to_parquet(cache / f"{code}.parquet", index=False)   # write empty frames too (no re-fetch)
+                future.result().to_parquet(cache / f"{code}.parquet", index=False)  # empty frames too: no re-fetch
             except Exception as e:
                 failed[code] = str(e)[:300]
             done += 1
             if done % 50 == 0 or done == len(funds):
-                print(f"      {done}/{len(funds)}  failed {len(failed)}  {(time.time() - t0) / 60:.1f} min", flush=True)
+                print(f"      {done}/{len(funds)}  failed {len(failed)}  {(time.time() - t0) / 60:.1f} min",
+                      flush=True)
+    return failed
 
-    frames = []
-    for c in funds["code"]:
-        p = cache / f"{c}.parquet"
-        if p.exists():
-            d = pd.read_parquet(p)
-            if not d.empty:
-                frames.append(d)
+
+def read_cache(funds: pd.DataFrame, cache: Path, start: str, end: str) -> pd.DataFrame:
+    frames = [pd.read_parquet(cache / f"{c}.parquet") for c in funds["code"] if (cache / f"{c}.parquet").exists()]
+    frames = [f for f in frames if not f.empty]
     if not frames:
         sys.exit("No fund downloaded. Check that https://fund.eastmoney.com is reachable and retry.")
     nav = pd.concat(frames, ignore_index=True)
     nav["date"] = pd.to_datetime(nav["date"])
-    nav = nav[(nav["date"] >= args.start) & (nav["date"] <= args.end)]
+    return nav[(nav["date"] >= start) & (nav["date"] <= end)]
 
-    span = nav.groupby("code")["date"].agg(first_nav_date="min", last_nav_date="max", n_obs="size")
-    funds = funds.merge(span, left_on="code", right_index=True, how="left")
 
-    print("[3/4] benchmarks (China Securities Index Co.) ...", flush=True)
-    bench, bench_notes = fetch_benchmarks(args.start, args.end)
-
-    print("[4/4] saving ...", flush=True)
+def write_outputs(out: Path, funds, nav, bench, bench_notes, failed, args, t0) -> dict:
     funds.to_csv(out / "fund_list.csv", index=False, encoding="utf-8-sig")
     save_nav_parquet(nav, out / "fund_nav.parquet")
     bench.to_csv(out / "benchmarks.csv", index=False, encoding="utf-8-sig")
@@ -390,12 +377,31 @@ def main() -> None:
         "minutes": round((time.time() - t0) / 60, 1),
     }
     (out / "download_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return report
 
-    if args.zip:
-        with zipfile.ZipFile(args.zip, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in ["fund_list.csv", "fund_nav.parquet", "benchmarks.csv", "download_report.json"]:
-                z.write(out / f, arcname=f"data/raw/{f}")
 
+def main() -> None:
+    args = parse_args()
+    out = Path(args.out)
+    cache = out / "nav_cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+
+    print("[1/4] fund list (Eastmoney) ...", flush=True)
+    funds = select_funds(args)
+    print(f"      {len(funds)} funds ({' + '.join(UNIVERSE_TYPES)}, one share class per fund)")
+
+    print(f"[2/4] NAV histories, {args.workers} workers, cache: {cache}", flush=True)
+    failed = download_navs(funds, cache, args, t0)
+    nav = read_cache(funds, cache, args.start, args.end)
+    span = nav.groupby("code")["date"].agg(first_nav_date="min", last_nav_date="max", n_obs="size")
+    funds = funds.merge(span, left_on="code", right_index=True, how="left")
+
+    print("[3/4] benchmarks (China Securities Index Co.) ...", flush=True)
+    bench, bench_notes = fetch_benchmarks(args.start, args.end)
+
+    print("[4/4] saving ...", flush=True)
+    report = write_outputs(out, funds, nav, bench, bench_notes, failed, args, t0)
     print("\ndone.")
     print(f"  {report['n_funds_with_nav']} funds, {report['nav_rows']:,} NAV rows, {report['nav_date_range']}")
     print(f"  failed: {len(failed)} (see download_report.json); benchmark rows: {report['benchmarks']}")
