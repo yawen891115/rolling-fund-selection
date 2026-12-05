@@ -34,7 +34,8 @@ def make(out: Path, n_funds: int = 600, seed: int = 7) -> None:
     n_m = m_ids.max() + 1
 
     mkt = 0.0003 + 0.013 * rng.standard_normal(T)                    # market
-    drift = np.repeat(rng.normal(0, 0.0012, (n_m // 6 + 1, K)), 6, axis=0)[:n_m]   # sector trends, regime changes every 6 months
+    # sector trends; the regime changes every 6 months
+    drift = np.repeat(rng.normal(0, 0.0012, (n_m // 6 + 1, K)), 6, axis=0)[:n_m]
     sect = drift[m_ids] + 0.007 * rng.standard_normal((T, K))
 
     beta = rng.uniform(0.7, 1.05, n_funds)
@@ -62,7 +63,7 @@ def make(out: Path, n_funds: int = 600, seed: int = 7) -> None:
             k = rng.integers(50, len(days) - 1)
             div[k] = round(0.05 * unit[k], 3)
         acc = unit.copy()
-        unit = unit - np.cumsum(div)                                   # dividend: unit NAV drops, accumulated NAV unchanged
+        unit = unit - np.cumsum(div)    # dividend: unit NAV drops, accumulated NAV unchanged
         rows.append(pd.DataFrame({
             "code": f"{100000 + i:06d}", "date": days[keep], "unit_nav": np.round(unit[keep], 4),
             "acc_nav": np.round(acc[keep], 4), "ret_pct": r[keep],

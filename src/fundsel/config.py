@@ -39,6 +39,10 @@ class Config:
     ae_patience: int = 15
     ae_trials: int = 8                # Optuna trials for the AE (objective: validation reconstruction MSE)
 
+    # ---------------- random-forest factor selection ----------------
+    rf_trees: int = 200               # fixed in advance, not tuned
+    rf_min_leaf: int = 100            # large leaves: the label is very noisy
+
     # ---------------- ranking model (LightGBM) ----------------
     lgbm_trials: int = 25             # Optuna trials for LightGBM (objective: mean validation Rank IC)
     valid_months: int = 12            # last 12 months of each training window = validation fold
@@ -57,7 +61,7 @@ class Config:
     benchmark: str = "930950"         # CSI Equity Fund Index (中证偏股型基金指数)
     seed: int = 42
 
-    methods: tuple = field(default=("pca", "ae", "raw"))
+    methods: tuple = field(default=("pca", "ae", "rf", "raw"))
 
     def to_dict(self) -> dict:
         return asdict(self)

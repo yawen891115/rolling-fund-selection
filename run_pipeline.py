@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 from fundsel.config import Config  # noqa: E402
 from fundsel.pipeline import run  # noqa: E402
 
-METHODS = ["pca", "ae", "raw"]
+METHODS = ["pca", "ae", "rf", "raw"]
 
 
 def main() -> None:

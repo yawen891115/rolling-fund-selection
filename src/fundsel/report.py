@@ -10,8 +10,8 @@ import pandas as pd
 from . import factors as F
 from . import plots as P
 
-NAMES = {"pca": "PCA-6 + RP", "ae": "AE-6 + RP", "raw": "Raw-30 + RP"}
-ORDER = ["PCA-6 + RP", "AE-6 + RP", "Raw-30 + RP", "Sharpe-12m + RP", "PCA-6 + EW", "Universe EW",
+NAMES = {"pca": "PCA-6 + RP", "ae": "AE-6 + RP", "rf": "RF-6 + RP", "raw": "Raw-30 + RP"}
+ORDER = ["PCA-6 + RP", "AE-6 + RP", "RF-6 + RP", "Raw-30 + RP", "Sharpe-12m + RP", "PCA-6 + EW", "Universe EW",
          "CSI Equity Fund Index", "Equal-weight return proxy", "CSI 300 TR"]
 
 
@@ -43,8 +43,8 @@ def save_summary(r, out: Path, minutes: float) -> None:
 def save_figures(r, figs: Path) -> None:
     strategies, bench = r.strategies, r.benchmark_name
     main_end = pd.Timestamp(r.cfg.test_end)
-    curves = [n for n in ["PCA-6 + RP", "AE-6 + RP", "Raw-30 + RP", "Sharpe-12m + RP", "Universe EW", bench,
-                          "CSI 300 TR"] if n in strategies]
+    curves = [n for n in ["PCA-6 + RP", "AE-6 + RP", "RF-6 + RP", "Raw-30 + RP", "Sharpe-12m + RP",
+                          "Universe EW", bench, "CSI 300 TR"] if n in strategies]
     P.nav_curves({n: strategies[n].nav.loc[r.first_day:main_end] for n in curves},
                  figs / "nav_2019_2022.png", "Out-of-sample net value, 2019-2022")
     P.nav_curves({n: strategies[n].nav for n in curves}, figs / "nav_2019_2024.png",

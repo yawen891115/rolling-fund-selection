@@ -65,7 +65,7 @@ def _labeled_rows(data: pd.DataFrame, dates: pd.DatetimeIndex) -> pd.DataFrame:
     return data[data["y"].notna() & data["date"].isin(dates)]
 
 
-def _split_dates(all_dates, label_end, cutoff, cfg):
+def split_dates(all_dates, label_end, cutoff, cfg):
     """Signal dates usable at `cutoff` (label already known), then the train fold and validation fold."""
     known = all_dates[(all_dates < cutoff) & (label_end.reindex(all_dates).to_numpy() <= cutoff)]
     valid = known[-cfg.valid_months:]
@@ -76,7 +76,7 @@ def _split_dates(all_dates, label_end, cutoff, cfg):
 def _tune(data, train_dates, valid_dates, method, cfg):
     """Fit the reducer on the train fold; Optuna picks LightGBM parameters on the validation fold."""
     sub, val = _labeled_rows(data, train_dates), _labeled_rows(data, valid_dates)
-    reducer = make_reducer(method, cfg).fit(_features(sub), _features(val))
+    reducer = make_reducer(method, cfg).fit(_features(sub), _features(val), y=sub["y"].to_numpy())
     params, valid_ic, _ = tune_lgbm(reducer.transform(_features(sub)), sub["y"].to_numpy(),
                                     reducer.transform(_features(val)), val["y"].to_numpy(),
                                     val["date"].to_numpy(), cfg.lgbm_trials, cfg.seed)
@@ -88,7 +88,7 @@ def _refit_and_score(data, known_dates, block, method, params, ae_params, cfg):
     """Refit reducer + LightGBM on every known label, then score the signal dates in `block`."""
     full = _labeled_rows(data, known_dates)
     X_full = _features(full)
-    reducer = make_reducer(method, cfg, ae_params=ae_params).fit(X_full)
+    reducer = make_reducer(method, cfg, ae_params=ae_params).fit(X_full, y=full["y"].to_numpy())
     model = make_lgbm(params, cfg.seed).fit(reducer.transform(X_full), full["y"].to_numpy())
     test = data[data["date"].isin(block)]
     pred = model.predict(reducer.transform(_features(test)))
@@ -103,7 +103,7 @@ def _retrain(data, label_end, all_dates, year, block, method, cfg, test_end):
     """One yearly retrain: tune, refit, score. Returns scores, out-of-sample Rank IC, log entry, reducer."""
     t0 = time.time()
     cutoff = block[0]
-    known, train, valid = _split_dates(all_dates, label_end, cutoff, cfg)
+    known, train, valid = split_dates(all_dates, label_end, cutoff, cfg)
     params, valid_ic, ae_params, n_valid_rows = _tune(data, train, valid, method, cfg)
     test, pred, reducer, info = _refit_and_score(data, known, block, method, params, ae_params, cfg)
     scores = pd.DataFrame({"date": test["date"].to_numpy(), "code": test["code"].to_numpy(), "score": pred})

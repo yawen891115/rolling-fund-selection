@@ -13,9 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fundsel import data as D  # noqa: E402
 from fundsel import factors as F  # noqa: E402
 from fundsel.backtest import run_backtest  # noqa: E402
+from fundsel.config import Config  # noqa: E402
 from fundsel.metrics import max_drawdown, perf_stats  # noqa: E402
 from fundsel.portfolio import risk_contributions, risk_parity_weights, select_funds  # noqa: E402
-from fundsel.walkforward import oos_signal_dates, retrain_blocks  # noqa: E402
+from fundsel.reduce import RFSelectReducer  # noqa: E402
+from fundsel.walkforward import oos_signal_dates, retrain_blocks, split_dates  # noqa: E402
 
 
 def test_risk_parity_equalizes_risk_contributions():
@@ -129,3 +131,25 @@ def test_perf_stats_constant_return():
     idx = pd.bdate_range("2020-01-01", periods=252)
     st = perf_stats(pd.Series(0.0004, index=idx), None, rf=0.0)
     assert abs(st["cagr"] - (1.0004 ** 252 - 1)) < 1e-12 and st["max_dd"] == 0
+
+
+def test_split_dates_embargo_and_label_availability():
+    cal = pd.bdate_range("2015-01-01", "2023-01-31")
+    me = D.month_ends(cal, "2015-12-31", "2022-12-31")
+    label_end = D.label_end_dates(cal, me, lag=1)
+    cutoff = pd.Timestamp("2020-12-31")
+    known, train, valid = split_dates(me, label_end, cutoff, Config())
+    assert (label_end.reindex(known) <= cutoff).all()              # no label from the future
+    assert len(valid) == 12 and valid[-1] == known[-1]             # validation fold = latest 12 labelled months
+    gap = me[(me > train[-1]) & (me < valid[0])]
+    assert len(gap) == 1                                           # exactly one embargoed month in between
+
+
+def test_random_forest_selection_keeps_the_informative_factors():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(3000, 30)).astype("float32")
+    y = 0.8 * X[:, 3] - 0.6 * X[:, 17] + rng.normal(scale=0.5, size=3000)
+    reducer = RFSelectReducer(n_components=2, trees=50, min_leaf=20, seed=0).fit(X, y=y)
+    assert list(reducer.keep) == [3, 17]
+    assert reducer.transform(X).shape == (3000, 2)
+    assert np.array_equal(reducer.transform(X), X[:, [3, 17]])
